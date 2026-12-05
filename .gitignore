@@ -1,0 +1,8 @@
+/target
+/.arch-lens
+/web/node_modules
+/web/dist
+*.tsbuildinfo
+**/*.rs.bk
+*.pdb
+.DS_Store

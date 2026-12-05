@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/arch-core",
+    "crates/arch-parser",
+    "crates/arch-render",
+    "crates/arch-server",
+    "crates/arch-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["rust-arch-lens contributors"]
+description = "Real-time code graph engine, interactive architecture dashboard, and AI coding drift guardrails for Rust"
+
+[workspace.dependencies]
+arch-core = { path = "crates/arch-core" }
+arch-parser = { path = "crates/arch-parser" }
+arch-render = { path = "crates/arch-render" }
+arch-server = { path = "crates/arch-server" }
+
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+petgraph = "0.6"
+globset = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+chrono = { version = "0.4", features = ["serde"] }
+rayon = "1.10"
+blake3 = "1.5"
+rusqlite = { version = "0.32", features = ["bundled"] }
+cargo_metadata = "0.18"
+ra_ap_syntax = "0.0.238"
+notify = "6.1"
+notify-debouncer-mini = "0.4"
+ignore = "0.4"
+git2 = { version = "0.19", default-features = false }
+tokio = { version = "1.40", features = ["full"] }
+axum = { version = "0.7", features = ["ws", "macros"] }
+tower-http = { version = "0.6", features = ["cors"] }
+rust-embed = "8.5"
+mime_guess = "2.0"
+futures-util = "0.3"
+clap = { version = "4.5", features = ["derive"] }
+open = "5.3"
+tempfile = "3.13"

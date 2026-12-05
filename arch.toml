@@ -1,0 +1,44 @@
+# Self-hosting architecture guardrails for rust-arch-lens
+
+[metrics]
+max_file_lines = 1000
+max_fan_out = 15
+warn_on_arc_mutex_density = 3
+max_pub_ratio = 0.90
+
+[layers]
+"crates/arch-cli/**" = "App"
+"crates/arch-server/**" = "Interface"
+"crates/arch-render/**" = "Interface"
+"crates/arch-core/**" = "Domain"
+"crates/arch-parser/**" = "Infra"
+
+[[rules]]
+name = "domain-must-not-depend-on-outer-layers"
+from = "crates/arch-core/**"
+forbid = [
+    "crates/arch-parser/**",
+    "crates/arch-render/**",
+    "crates/arch-server/**",
+    "crates/arch-cli/**",
+]
+severity = "error"
+
+[[rules]]
+name = "render-must-not-depend-on-parser-or-server"
+from = "crates/arch-render/**"
+forbid = [
+    "crates/arch-parser/**",
+    "crates/arch-server/**",
+    "crates/arch-cli/**",
+]
+severity = "error"
+
+[[rules]]
+name = "parser-must-not-depend-on-server-or-cli"
+from = "crates/arch-parser/**"
+forbid = [
+    "crates/arch-server/**",
+    "crates/arch-cli/**",
+]
+severity = "error"

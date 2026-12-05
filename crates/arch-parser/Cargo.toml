@@ -1,0 +1,27 @@
+[package]
+name = "arch-parser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arch-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+rayon.workspace = true
+blake3.workspace = true
+rusqlite.workspace = true
+cargo_metadata.workspace = true
+ra_ap_syntax.workspace = true
+notify.workspace = true
+notify-debouncer-mini.workspace = true
+ignore.workspace = true
+git2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
