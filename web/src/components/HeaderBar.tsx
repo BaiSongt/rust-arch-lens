@@ -2,12 +2,15 @@ import React from 'react';
 import {
   Download,
   Flame,
+  Languages,
   Layers,
+  Moon,
   RotateCcw,
   ShieldAlert,
   Sparkles,
-  Zap,
+  Sun,
 } from 'lucide-react';
+import type { Lang, Theme, Translations } from '../i18n';
 import type { EdgeStyle } from '../types';
 
 interface HeaderBarProps {
@@ -18,11 +21,15 @@ interface HeaderBarProps {
   showAiDiff: boolean;
   showViolations: boolean;
   showHeatmap: boolean;
+  lang: Lang;
+  theme: Theme;
+  t: Translations;
   onChangeEdgeStyle: (style: EdgeStyle) => void;
   onToggleAiDiff: () => void;
   onToggleViolations: () => void;
   onToggleHeatmap: () => void;
-  onSimulateAiPatch: () => void;
+  onToggleLang: () => void;
+  onToggleTheme: () => void;
   onOpenExport: () => void;
   onReset: () => void;
 }
@@ -35,27 +42,60 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   showAiDiff,
   showViolations,
   showHeatmap,
+  lang,
+  theme,
+  t,
   onChangeEdgeStyle,
   onToggleAiDiff,
   onToggleViolations,
   onToggleHeatmap,
-  onSimulateAiPatch,
+  onToggleLang,
+  onToggleTheme,
   onOpenExport,
   onReset,
 }) => {
+  const isDark = theme === 'dark';
+
+  const pillGroupClass = isDark
+    ? 'bg-slate-900/90 border-slate-800'
+    : 'bg-slate-100 border-slate-200';
+  const inactiveBtnClass = isDark
+    ? 'text-slate-400 hover:text-slate-200 border border-transparent'
+    : 'text-slate-600 hover:text-slate-900 border border-transparent';
+
   return (
-    <header className="h-14 shrink-0 bg-zinc-950/95 border-b border-slate-800/80 px-4 flex items-center justify-between gap-3 z-30">
+    <header
+      className={`h-14 shrink-0 border-b px-4 flex items-center justify-between gap-3 z-30 transition-colors ${
+        isDark
+          ? 'bg-zinc-950/95 border-slate-800/80'
+          : 'bg-white/95 border-slate-200 shadow-xs'
+      }`}
+    >
+      {/* Left: Brand & WS status */}
       <div className="flex items-center gap-3 min-w-0">
         <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-lg bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center">
-            <Layers className="w-4 h-4 text-indigo-400" />
+          <div
+            className={`w-7 h-7 rounded-lg border flex items-center justify-center ${
+              isDark
+                ? 'bg-indigo-500/20 border-indigo-500/40'
+                : 'bg-indigo-50 border-indigo-200'
+            }`}
+          >
+            <Layers className={`w-4 h-4 ${isDark ? 'text-indigo-400' : 'text-indigo-600'}`} />
           </div>
           <div className="leading-tight">
-            <div className="font-mono text-sm font-bold text-slate-100 tracking-tight">
+            <div
+              className={`font-mono text-sm font-bold tracking-tight ${
+                isDark ? 'text-slate-100' : 'text-slate-900'
+              }`}
+            >
               {workspaceName}
             </div>
-            <div className="text-[10px] font-mono text-slate-500">
-              rust-arch-lens v0.1.0 · {wsStatus === 'connected' ? 'Live Workspace' : 'Interactive Demo'}
+            <div
+              className={`text-[10px] font-mono ${isDark ? 'text-slate-500' : 'text-slate-500'}`}
+            >
+              rust-arch-lens v0.1.0 ·{' '}
+              {wsStatus === 'connected' ? t.liveWorkspace : t.demoModeLabel}
             </div>
           </div>
         </div>
@@ -63,32 +103,36 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         <div
           className={`hidden lg:flex items-center gap-2 px-2.5 py-1 rounded-full border text-[11px] font-mono ${
             wsStatus === 'connected'
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-              : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+              ? isDark
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+              : isDark
+              ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+              : 'bg-amber-50 border-amber-200 text-amber-700'
           }`}
         >
           <span
             className={`w-2 h-2 rounded-full animate-pulse ${
-              wsStatus === 'connected' ? 'bg-emerald-400' : 'bg-amber-400'
+              wsStatus === 'connected' ? 'bg-emerald-500' : 'bg-amber-500'
             }`}
           />
-          <span>{wsStatus === 'connected' ? 'WS Connected' : 'Demo Mode'}</span>
+          <span>{wsStatus === 'connected' ? t.wsConnected : t.demoBadge}</span>
           <span className="opacity-60">·</span>
           <span>{latencyMs}ms</span>
         </div>
       </div>
 
-      {/* Edge Style + Layer Toggles */}
+      {/* Center: Edge Style + Layer Toggles */}
       <div className="hidden md:flex items-center gap-2.5">
         <div
-          className="flex items-center gap-0.5 bg-slate-900/90 p-1 rounded-lg border border-slate-800"
-          title="切换架构图连线风格"
+          className={`flex items-center gap-0.5 p-1 rounded-lg border ${pillGroupClass}`}
+          title={t.edgeStyleTitle}
         >
           {(
             [
-              ['polyline', '折线', 'M2 12 L8 12 L8 4 L14 4'],
-              ['curve', '曲线', 'M2 12 Q 5 2 14 4'],
-              ['bezier', '贝塞尔', 'M2 12 C 8 12, 8 4, 14 4'],
+              ['polyline', t.polyline, 'M2 12 L8 12 L8 4 L14 4'],
+              ['curve', t.curve, 'M2 12 Q 5 2 14 4'],
+              ['bezier', t.bezier, 'M2 12 C 8 12, 8 4, 14 4'],
             ] as const
           ).map(([styleKey, label, svgPath]) => (
             <button
@@ -96,8 +140,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               onClick={() => onChangeEdgeStyle(styleKey)}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
                 edgeStyle === styleKey
-                  ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  ? isDark
+                    ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
+                    : 'bg-white text-indigo-700 border border-indigo-200 shadow-xs'
+                  : inactiveBtnClass
               }`}
             >
               <svg
@@ -114,65 +160,96 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5 bg-slate-900/90 p-1 rounded-lg border border-slate-800">
+        <div className={`flex items-center gap-1.5 p-1 rounded-lg border ${pillGroupClass}`}>
           <button
             onClick={onToggleAiDiff}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
               showAiDiff
-                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                ? isDark
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  : 'bg-emerald-50 text-emerald-700 border border-emerald-300 shadow-xs'
+                : inactiveBtnClass
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            AI 变更 Diff
+            {t.aiDiff}
           </button>
           <button
             onClick={onToggleViolations}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
               showViolations
-                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                ? isDark
+                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                  : 'bg-rose-50 text-rose-700 border border-rose-300 shadow-xs'
+                : inactiveBtnClass
             }`}
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            架构违规红线
+            {t.violations}
           </button>
           <button
             onClick={onToggleHeatmap}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
               showHeatmap
-                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                ? isDark
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  : 'bg-amber-50 text-amber-700 border border-amber-300 shadow-xs'
+                : inactiveBtnClass
             }`}
           >
             <Flame className="w-3.5 h-3.5" />
-            复杂度热度
+            {t.heatmap}
           </button>
         </div>
       </div>
 
-      {/* Right Actions */}
+      {/* Right Actions: Export, Theme, Language, Reset */}
       <div className="flex items-center gap-2">
         <button
-          onClick={onSimulateAiPatch}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium shadow-md shadow-indigo-600/20 transition-all active:scale-95"
+          onClick={onOpenExport}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium transition-all ${
+            isDark
+              ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+              : 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900'
+          }`}
         >
-          <Zap className="w-3.5 h-3.5" />
-          模拟 AI 写入 (Patch)
+          <Download className="w-3.5 h-3.5" />
+          {t.exportBtn}
         </button>
 
         <button
-          onClick={onOpenExport}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition-all"
+          onClick={onToggleLang}
+          title={t.switchLangTitle}
+          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-xs font-mono font-medium transition-all ${
+            isDark
+              ? 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-800'
+              : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+          }`}
         >
-          <Download className="w-3.5 h-3.5" />
-          导出 Mermaid / D2
+          <Languages className="w-3.5 h-3.5" />
+          <span>{lang === 'zh' ? 'EN' : '中文'}</span>
+        </button>
+
+        <button
+          onClick={onToggleTheme}
+          title={isDark ? t.switchToLight : t.switchToDark}
+          className={`p-1.5 rounded-md border transition-all ${
+            isDark
+              ? 'bg-slate-900 hover:bg-slate-800 text-amber-300 border-slate-800'
+              : 'bg-slate-100 hover:bg-slate-200 text-indigo-600 border-slate-200'
+          }`}
+        >
+          {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
 
         <button
           onClick={onReset}
-          title="重置画布与数据"
-          className="p-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800 transition-all"
+          title={t.resetTitle}
+          className={`p-1.5 rounded-md border transition-all ${
+            isDark
+              ? 'bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-800'
+              : 'bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 border-slate-200'
+          }`}
         >
           <RotateCcw className="w-3.5 h-3.5" />
         </button>

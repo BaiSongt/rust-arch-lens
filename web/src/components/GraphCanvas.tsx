@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -13,15 +13,27 @@ import {
   Plus,
 } from 'lucide-react';
 import { computeEdgePath, KIND_STYLES, NODE_HEIGHT, NODE_WIDTH } from '../edgePaths';
+import type { Theme, Translations } from '../i18n';
 import type { CrateView, EdgeStyle, EdgeView, NodeView, ViewLevel } from '../types';
 
-const LAYER_BADGE: Record<string, string> = {
-  App: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
-  Interface: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
-  Domain: 'bg-violet-500/20 text-violet-300 border-violet-500/40',
-  Infra: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-  Module: 'bg-slate-800 text-slate-300 border-slate-700',
-};
+function getLayerBadgeClass(layer: string, isDark: boolean): string {
+  const darkMap: Record<string, string> = {
+    App: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
+    Interface: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
+    Domain: 'bg-violet-500/20 text-violet-300 border-violet-500/40',
+    Infra: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+    Module: 'bg-slate-800 text-slate-300 border-slate-700',
+  };
+  const lightMap: Record<string, string> = {
+    App: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    Interface: 'bg-sky-50 text-sky-700 border-sky-200',
+    Domain: 'bg-violet-50 text-violet-700 border-violet-200',
+    Infra: 'bg-amber-50 text-amber-700 border-amber-200',
+    Module: 'bg-slate-100 text-slate-700 border-slate-200',
+  };
+  const map = isDark ? darkMap : lightMap;
+  return map[layer] || map.Module;
+}
 
 interface FocusSet {
   nodes: Set<string>;
@@ -44,10 +56,12 @@ interface GraphCanvasProps {
   focusSet: FocusSet | null;
   transform: { x: number; y: number; scale: number };
   isPanning: boolean;
+  theme: Theme;
+  t: Translations;
   onMouseDown: (e: React.MouseEvent) => void;
   onMouseMove: (e: React.MouseEvent) => void;
   onMouseUp: () => void;
-  onWheel: (e: React.WheelEvent) => void;
+  onWheelZoom: (cursorX: number, cursorY: number, deltaY: number) => void;
   onClearSelection: () => void;
   onCrateDragStart: (e: React.MouseEvent, crate: CrateView) => void;
   onToggleCollapseCrate: (crateId: string) => void;
@@ -72,10 +86,12 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   focusSet,
   transform,
   isPanning,
+  theme,
+  t,
   onMouseDown,
   onMouseMove,
   onMouseUp,
-  onWheel,
+  onWheelZoom,
   onClearSelection,
   onCrateDragStart,
   onToggleCollapseCrate,
@@ -84,15 +100,40 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   onZoomChange,
   onFitView,
 }) => {
+  const isDark = theme === 'dark';
+  const canvasRef = useRef<HTMLElement | null>(null);
+
+  // Non-passive wheel listener for smooth cursor-centered zoom without needing Ctrl
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const handleNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      onWheelZoom(mx, my, e.deltaY);
+    };
+    el.addEventListener('wheel', handleNativeWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', handleNativeWheel);
+    };
+  }, [onWheelZoom]);
+
   const getHeatmapStyle = useCallback(
     (node: NodeView) => {
       if (!showHeatmap) return '';
       const score = node.loc + node.mutexCount * 120 + node.unsafeCount * 200;
-      if (score >= 600) return 'bg-rose-950/85 border-rose-500/70';
-      if (score >= 350) return 'bg-amber-950/75 border-amber-500/60';
-      return 'bg-emerald-950/50 border-emerald-700/50';
+      if (isDark) {
+        if (score >= 600) return 'bg-rose-950/85 border-rose-500/70';
+        if (score >= 350) return 'bg-amber-950/75 border-amber-500/60';
+        return 'bg-emerald-950/50 border-emerald-700/50';
+      }
+      if (score >= 600) return 'bg-rose-50 border-rose-400';
+      if (score >= 350) return 'bg-amber-50 border-amber-400';
+      return 'bg-emerald-50 border-emerald-400';
     },
-    [showHeatmap]
+    [showHeatmap, isDark]
   );
 
   const reverseEdgeIds = useMemo(() => {
@@ -134,37 +175,45 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
 
   return (
     <main
+      ref={canvasRef}
       onMouseDown={onMouseDown}
       onMouseMove={onMouseMove}
       onMouseUp={onMouseUp}
       onMouseLeave={onMouseUp}
-      onWheel={onWheel}
       onClick={(e) => {
         if (!(e.target as HTMLElement).closest('[data-interactive="true"]')) {
           onClearSelection();
         }
       }}
-      className={`flex-1 relative overflow-hidden bg-slate-950 dot-grid ${
-        isPanning ? 'cursor-grabbing' : 'cursor-grab'
-      }`}
+      className={`flex-1 relative overflow-hidden dot-grid transition-colors ${
+        isDark ? 'bg-slate-950' : 'bg-slate-100/80'
+      } ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}
     >
       {/* Focus Mode Banner */}
       {focusSet && (
         <div
           data-interactive="true"
-          className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-slate-900/95 border border-indigo-500/50 shadow-xl backdrop-blur"
+          className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 px-3.5 py-1.5 rounded-full border shadow-xl backdrop-blur ${
+            isDark
+              ? 'bg-slate-900/95 border-indigo-500/50 text-slate-200'
+              : 'bg-white/95 border-indigo-300 text-slate-800'
+          }`}
         >
-          <Eye className="w-3.5 h-3.5 text-indigo-400" />
-          <span className="text-xs text-slate-200">
+          <Eye className={`w-3.5 h-3.5 ${isDark ? 'text-indigo-400' : 'text-indigo-600'}`} />
+          <span className="text-xs">
             {focusSet.mode === 'diagnostic'
-              ? '诊断高亮模式：已聚焦违规链路'
-              : `焦点模式 (Ego-Graph)：已高亮 ${selectedNodeLabel || selectedNodeId} 的 1-hop 上下游`}
+              ? t.diagFocusBanner
+              : t.egoFocusBanner(selectedNodeLabel || selectedNodeId || '')}
           </span>
           <button
             onClick={onClearSelection}
-            className="text-xs px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+            className={`text-xs px-2 py-0.5 rounded-full transition-colors ${
+              isDark
+                ? 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+            }`}
           >
-            清除焦点
+            {t.clearFocus}
           </button>
         </div>
       )}
@@ -173,9 +222,13 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       {nodes.length > 300 && !focusSet && (
         <div
           data-interactive="true"
-          className="absolute top-3 right-4 z-30 px-3 py-1.5 rounded-lg bg-amber-950/90 border border-amber-500/50 text-xs text-amber-200"
+          className={`absolute top-3 right-4 z-30 px-3 py-1.5 rounded-lg border text-xs ${
+            isDark
+              ? 'bg-amber-950/90 border-amber-500/50 text-amber-200'
+              : 'bg-amber-50 border-amber-300 text-amber-800'
+          }`}
         >
-          当前展开 {nodes.length} 个节点，建议切换至「总体架构 / 局部架构」或点击节点开启焦点模式。
+          {t.largeGraphHint(nodes.length)}
         </div>
       )}
 
@@ -189,7 +242,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       >
         {/* 1) Crate Containers / Overview Cards */}
         {crates.map((crate) => {
-          const layerClass = LAYER_BADGE[crate.layer] || LAYER_BADGE.Module;
+          const layerClass = getLayerBadgeClass(crate.layer, isDark);
 
           // LEVEL 1: Overview Crate Card
           if (viewLevel === 'overview') {
@@ -205,13 +258,25 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                   width: crate.width,
                   height: crate.height,
                 }}
-                className="absolute pointer-events-auto rounded-xl border border-slate-700/80 hover:border-indigo-500/70 bg-slate-900/90 backdrop-blur-sm shadow-xl cursor-move transition-all duration-200 flex flex-col justify-between p-3.5 z-10"
+                className={`absolute pointer-events-auto rounded-xl border backdrop-blur-sm cursor-move transition-all duration-200 flex flex-col justify-between p-3.5 z-10 ${
+                  isDark
+                    ? 'border-slate-700/80 hover:border-indigo-500/70 bg-slate-900/90 shadow-xl'
+                    : 'border-slate-300/90 hover:border-indigo-400 bg-white/95 shadow-md'
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <Box className="w-4 h-4 text-orange-400 shrink-0" />
+                    <Box
+                      className={`w-4 h-4 shrink-0 ${
+                        isDark ? 'text-orange-400' : 'text-orange-500'
+                      }`}
+                    />
                     <div className="min-w-0">
-                      <div className="font-mono text-sm font-bold text-slate-100 truncate">
+                      <div
+                        className={`font-mono text-sm font-bold truncate ${
+                          isDark ? 'text-slate-100' : 'text-slate-900'
+                        }`}
+                      >
                         {crate.label}
                       </div>
                       <div className="font-mono text-[10px] text-slate-500">v{crate.version}</div>
@@ -224,21 +289,29 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px] font-mono">
-                  <div className="flex items-center gap-2.5 text-slate-400">
+                <div
+                  className={`flex items-center justify-between pt-2 border-t text-[11px] font-mono ${
+                    isDark ? 'border-slate-800/80' : 'border-slate-200'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center gap-2.5 ${
+                      isDark ? 'text-slate-400' : 'text-slate-600'
+                    }`}
+                  >
                     <span>{crate.moduleCount} mods</span>
                     <span>{crate.symbolCount} types</span>
                     <span>{crate.totalLoc}L</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     {crate.errorCount > 0 && (
-                      <span className="flex items-center gap-0.5 text-rose-400">
+                      <span className="flex items-center gap-0.5 text-rose-500">
                         <AlertOctagon className="w-3 h-3" />
                         {crate.errorCount}
                       </span>
                     )}
                     {crate.warnCount > 0 && (
-                      <span className="flex items-center gap-0.5 text-amber-400">
+                      <span className="flex items-center gap-0.5 text-amber-500">
                         <AlertTriangle className="w-3 h-3" />
                         {crate.warnCount}
                       </span>
@@ -248,10 +321,14 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                         e.stopPropagation();
                         onDrillDownCrate(crate.id);
                       }}
-                      title="下钻查看局部模块架构"
-                      className="flex items-center gap-0.5 px-2 py-0.5 rounded bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 text-[10px] transition-colors"
+                      title={t.drillDownTitle}
+                      className={`flex items-center gap-0.5 px-2 py-0.5 rounded border text-[10px] transition-colors ${
+                        isDark
+                          ? 'bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border-indigo-500/30'
+                          : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                      }`}
                     >
-                      下钻 <ArrowRight className="w-2.5 h-2.5" />
+                      {t.drillDown} <ArrowRight className="w-2.5 h-2.5" />
                     </button>
                   </div>
                 </div>
@@ -274,19 +351,35 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
               }}
               className={`absolute pointer-events-auto rounded-xl border transition-all duration-300 ${
                 isCollapsed
-                  ? 'bg-slate-900/95 border-slate-700 shadow-lg'
+                  ? isDark
+                    ? 'bg-slate-900/95 border-slate-700 shadow-lg'
+                    : 'bg-white border-slate-300 shadow-md'
                   : crate.isScopedNeighbor
-                  ? 'bg-slate-900/25 border-slate-800/70 border-dashed'
-                  : 'bg-slate-900/45 border-slate-800/90 backdrop-blur-sm'
+                  ? isDark
+                    ? 'bg-slate-900/25 border-slate-800/70 border-dashed'
+                    : 'bg-white/55 border-slate-300 border-dashed'
+                  : isDark
+                  ? 'bg-slate-900/45 border-slate-800/90 backdrop-blur-sm'
+                  : 'bg-white/80 border-slate-300/90 backdrop-blur-sm shadow-xs'
               }`}
             >
               <div
                 onMouseDown={(e) => onCrateDragStart(e, crate)}
-                className="h-11 px-3 flex items-center justify-between border-b border-slate-800/70 cursor-move"
+                className={`h-11 px-3 flex items-center justify-between border-b cursor-move ${
+                  isDark ? 'border-slate-800/70' : 'border-slate-200'
+                }`}
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <Box className="w-4 h-4 text-orange-400 shrink-0" />
-                  <span className="font-mono text-xs font-semibold text-slate-100 truncate">
+                  <Box
+                    className={`w-4 h-4 shrink-0 ${
+                      isDark ? 'text-orange-400' : 'text-orange-500'
+                    }`}
+                  />
+                  <span
+                    className={`font-mono text-xs font-semibold truncate ${
+                      isDark ? 'text-slate-100' : 'text-slate-900'
+                    }`}
+                  >
                     {crate.label}
                   </span>
                   <span
@@ -295,8 +388,12 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                     {crate.layer}
                   </span>
                   {crate.isScopedNeighbor && (
-                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
-                      外部关联
+                    <span
+                      className={`text-[9px] font-mono px-1.5 py-0.5 rounded ${
+                        isDark ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {t.externalNeighbor}
                     </span>
                   )}
                 </div>
@@ -305,16 +402,20 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                     e.stopPropagation();
                     onToggleCollapseCrate(crate.id);
                   }}
-                  title={isCollapsed ? '展开 Crate 内部节点' : '折叠为模块节点'}
-                  className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors shrink-0"
+                  title={isCollapsed ? t.expandCrateTitle : t.collapseCrateTitle}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] transition-colors shrink-0 ${
+                    isDark
+                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  }`}
                 >
                   {isCollapsed ? (
                     <>
-                      <ChevronRight className="w-3 h-3" /> 展开 ({crateNodeCount})
+                      <ChevronRight className="w-3 h-3" /> {t.expandLabel(crateNodeCount)}
                     </>
                   ) : (
                     <>
-                      <ChevronDown className="w-3 h-3" /> 折叠
+                      <ChevronDown className="w-3 h-3" /> {t.collapseLabel}
                     </>
                   )}
                 </button>
@@ -335,7 +436,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
               markerHeight="6"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+              <path d="M 0 1 L 10 5 L 0 9 z" fill={isDark ? '#64748b' : '#64748b'} />
             </marker>
             <marker
               id="arrow-trait"
@@ -346,7 +447,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
               markerHeight="6"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa" />
+              <path d="M 0 1 L 10 5 L 0 9 z" fill={isDark ? '#a78bfa' : '#7c3aed'} />
             </marker>
             <marker
               id="arrow-composes"
@@ -357,7 +458,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
               markerHeight="6"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+              <path d="M 0 1 L 10 5 L 0 9 z" fill={isDark ? '#38bdf8' : '#0284c7'} />
             </marker>
             <marker
               id="arrow-ai"
@@ -368,7 +469,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
               markerHeight="6"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+              <path d="M 0 1 L 10 5 L 0 9 z" fill={isDark ? '#34d399' : '#059669'} />
             </marker>
             <marker
               id="arrow-violation"
@@ -408,7 +509,14 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
               edge.kind.startsWith('Implements') || edge.kind.startsWith('SuperTrait');
             const isComposes = edge.kind.startsWith('Composes');
 
-            let stroke = viewLevel === 'overview' ? '#64748b' : '#475569';
+            let stroke =
+              viewLevel === 'overview'
+                ? isDark
+                  ? '#64748b'
+                  : '#64748b'
+                : isDark
+                ? '#475569'
+                : '#94a3b8';
             let marker = 'url(#arrow-normal)';
             let strokeWidth = viewLevel === 'overview' ? 2.0 : 1.5;
             let className = 'transition-opacity duration-300';
@@ -419,16 +527,16 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
               strokeWidth = 2.6;
               className += ' animate-violation-pulse';
             } else if (isAi) {
-              stroke = '#34d399';
+              stroke = isDark ? '#34d399' : '#059669';
               marker = 'url(#arrow-ai)';
               strokeWidth = 2.2;
               className += ' animate-dash-flow';
             } else if (isTrait) {
-              stroke = '#a78bfa';
+              stroke = isDark ? '#a78bfa' : '#7c3aed';
               marker = 'url(#arrow-trait)';
               strokeWidth = 1.9;
             } else if (isComposes) {
-              stroke = '#38bdf8';
+              stroke = isDark ? '#38bdf8' : '#0284c7';
               marker = 'url(#arrow-composes)';
               strokeWidth = 1.7;
             }
@@ -464,7 +572,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                       width={labelWidth}
                       height="17"
                       rx="4"
-                      fill="#020617"
+                      fill={isDark ? '#020617' : '#ffffff'}
                       stroke={
                         isViolation
                           ? '#f43f5e'
@@ -472,7 +580,9 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                           ? '#10b981'
                           : isComposes
                           ? '#0284c7'
-                          : '#1e293b'
+                          : isDark
+                          ? '#1e293b'
+                          : '#cbd5e1'
                       }
                       strokeWidth="1"
                     />
@@ -482,14 +592,24 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                       className="font-mono text-[9px]"
                       fill={
                         isViolation
-                          ? '#fda4af'
+                          ? isDark
+                            ? '#fda4af'
+                            : '#e11d48'
                           : isAi
-                          ? '#6ee7b7'
+                          ? isDark
+                            ? '#6ee7b7'
+                            : '#047857'
                           : isTrait
-                          ? '#c4b5fd'
+                          ? isDark
+                            ? '#c4b5fd'
+                            : '#6d28d9'
                           : isComposes
-                          ? '#7dd3fc'
-                          : '#94a3b8'
+                          ? isDark
+                            ? '#7dd3fc'
+                            : '#0369a1'
+                          : isDark
+                          ? '#94a3b8'
+                          : '#475569'
                       }
                     >
                       {edge.kind}
@@ -530,11 +650,16 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                   opacity: isDimmed ? 0.14 : 1,
                 }}
                 className={`absolute pointer-events-auto rounded-lg border px-2.5 py-2 cursor-pointer transition-all duration-200 flex flex-col justify-between ${
-                  heatStyle || 'bg-slate-900/95 border-slate-700/80'
+                  heatStyle ||
+                  (isDark
+                    ? 'bg-slate-900/95 border-slate-700/80'
+                    : 'bg-white border-slate-200 shadow-xs')
                 } ${
                   isSelected
                     ? 'ring-2 ring-indigo-500 border-indigo-400 shadow-lg shadow-indigo-500/20 scale-[1.03] z-20'
-                    : 'hover:border-slate-500 z-10'
+                    : isDark
+                    ? 'hover:border-slate-500 z-10'
+                    : 'hover:border-indigo-300 z-10'
                 } ${
                   node.isAiAdded && showAiDiff
                     ? 'border-emerald-500/80 shadow-[0_0_16px_rgba(16,185,129,0.22)]'
@@ -548,25 +673,33 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                     >
                       {style.badge}
                     </span>
-                    <span className="font-mono text-xs font-semibold text-slate-100 truncate">
+                    <span
+                      className={`font-mono text-xs font-semibold truncate ${
+                        isDark ? 'text-slate-100' : 'text-slate-900'
+                      }`}
+                    >
                       {node.label}
                     </span>
                   </div>
                   {hasWarning && (
-                    <span title="存在并发锁或 unsafe 告警" className="shrink-0">
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                    <span title={t.lockUnsafeWarnTitle} className="shrink-0">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
                     </span>
                   )}
                 </div>
 
-                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                  <span className="text-slate-500">{node.visibility}</span>
+                <div
+                  className={`flex items-center justify-between text-[10px] font-mono ${
+                    isDark ? 'text-slate-400' : 'text-slate-500'
+                  }`}
+                >
+                  <span className="opacity-80">{node.visibility}</span>
                   <div className="flex items-center gap-1.5">
                     <span>{node.loc}L</span>
                     {node.mutexCount > 0 && (
                       <span
-                        className="flex items-center gap-0.5 text-amber-400/90"
-                        title="Arc<Mutex/RwLock> 数量"
+                        className="flex items-center gap-0.5 text-amber-500"
+                        title={t.mutexCountTitle}
                       >
                         <Lock className="w-2.5 h-2.5" />
                         {node.mutexCount}
@@ -581,46 +714,72 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
 
       {/* Bottom-left Zoom Controls & Legend */}
       <div data-interactive="true" className="absolute bottom-4 left-4 z-30 flex items-end gap-3">
-        <div className="flex items-center gap-1 bg-zinc-950/90 border border-slate-800 rounded-lg p-1 shadow-xl">
+        <div
+          className={`flex items-center gap-1 border rounded-lg p-1 shadow-xl ${
+            isDark ? 'bg-zinc-950/90 border-slate-800' : 'bg-white/95 border-slate-200'
+          }`}
+        >
           <button
             onClick={() => onZoomChange(-0.12)}
-            className="p-1.5 rounded hover:bg-slate-800 text-slate-300"
-            title="缩小"
+            className={`p-1.5 rounded ${
+              isDark
+                ? 'hover:bg-slate-800 text-slate-300'
+                : 'hover:bg-slate-100 text-slate-700'
+            }`}
+            title={t.zoomOut}
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
-          <span className="text-[11px] font-mono text-slate-400 w-10 text-center">
+          <span
+            className={`text-[11px] font-mono w-10 text-center ${
+              isDark ? 'text-slate-400' : 'text-slate-600'
+            }`}
+          >
             {Math.round(transform.scale * 100)}%
           </span>
           <button
             onClick={() => onZoomChange(0.12)}
-            className="p-1.5 rounded hover:bg-slate-800 text-slate-300"
-            title="放大"
+            className={`p-1.5 rounded ${
+              isDark
+                ? 'hover:bg-slate-800 text-slate-300'
+                : 'hover:bg-slate-100 text-slate-700'
+            }`}
+            title={t.zoomIn}
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
-          <div className="w-px h-4 bg-slate-800 mx-0.5" />
+          <div className={`w-px h-4 mx-0.5 ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
           <button
             onClick={onFitView}
-            className="p-1.5 rounded hover:bg-slate-800 text-slate-300"
-            title="适应画布"
+            className={`p-1.5 rounded ${
+              isDark
+                ? 'hover:bg-slate-800 text-slate-300'
+                : 'hover:bg-slate-100 text-slate-700'
+            }`}
+            title={t.fitView}
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="hidden sm:flex items-center gap-3 bg-zinc-950/90 border border-slate-800 rounded-lg px-3 py-1.5 text-[11px] text-slate-400 shadow-xl">
+        <div
+          className={`hidden sm:flex items-center gap-3 border rounded-lg px-3 py-1.5 text-[11px] shadow-xl ${
+            isDark
+              ? 'bg-zinc-950/90 border-slate-800 text-slate-400'
+              : 'bg-white/95 border-slate-200 text-slate-600'
+          }`}
+        >
           <span className="flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-violet-400 inline-block" /> Trait 实现
+            <span className="w-3 h-0.5 bg-violet-500 inline-block" /> {t.legendTrait}
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-sky-400 inline-block" /> 字段组合
+            <span className="w-3 h-0.5 bg-sky-500 inline-block" /> {t.legendComposes}
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-emerald-400 inline-block" /> AI / Git 变更
+            <span className="w-3 h-0.5 bg-emerald-500 inline-block" /> {t.legendDiff}
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-rose-500 inline-block" /> 违规 / 环
+            <span className="w-3 h-0.5 bg-rose-500 inline-block" /> {t.legendViolation}
           </span>
         </div>
       </div>

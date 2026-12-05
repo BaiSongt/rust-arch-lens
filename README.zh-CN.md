@@ -24,7 +24,7 @@
   * 内置 Token 预算控制，面向 AI 编程助手生成精简的架构上下文摘要。
 * **单二进制交互式看板与 MCP Server（`arch-server` + `web/`）**
   * 前端通过 Vite 构建并由 `rust-embed` 内嵌至单一二进制 `arch-lens`，执行 `arch-lens serve` 即可开箱即用。
-  * 支持 WebSocket 实时增量 `GraphPatch` 推送、折线/曲线/贝塞尔连线切换、AI/Git Diff 高亮、红线脉冲违规告警、复杂度热度着色、Crate 容器拖拽与语义缩放折叠、焦点模式（Ego-Graph）以及 `vscode://` 源码一键跳转。
+  * 支持 WebSocket 实时增量 `GraphPatch` 推送、**三层显示层级**（`总体架构 Crate` / `局部架构 Module` / `类型关系 Type`）与 Crate 范围/关系类型过滤、折线/曲线/贝塞尔连线切换、AI/Git Diff 高亮、红线脉冲违规告警、复杂度热度着色、中英双语与暗色/浅色主题切换、光标中心滚轮缩放、Crate 容器拖拽与语义缩放折叠、焦点模式（Ego-Graph）以及 `vscode://` 源码一键跳转。
   * 内置标准 JSON-RPC 2.0 stdio **MCP Server**，向 Cursor / Claude Code / Codex 等 AI 工具暴露 4 个核心工具：
     * `get_workspace_arch`：获取宏观 Crate / 模块拓扑与 `arch.toml` 分层约束
     * `get_ego_graph`：获取指定文件或符号的 N 跳上下游局部架构图

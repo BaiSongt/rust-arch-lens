@@ -6,6 +6,7 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { LeftSidebar } from './components/LeftSidebar';
 import { ViewControlBar } from './components/ViewControlBar';
 import { DEMO_SNAPSHOT } from './demoData';
+import { I18N, type Lang, type Theme } from './i18n';
 import { layoutByViewLevel } from './layout';
 import type {
   BackendDiagnostic,
@@ -17,7 +18,6 @@ import type {
   DiagnosticView,
   EdgeKindFilter,
   EdgeStyle,
-  EdgeView,
   NodeView,
   ToastItem,
   ViewLevel,
@@ -30,7 +30,46 @@ const DEFAULT_EDGE_FILTER: EdgeKindFilter = {
   Imports: true,
 };
 
+function loadInitialLang(): Lang {
+  try {
+    const saved = localStorage.getItem('arch-lens-lang');
+    if (saved === 'en' || saved === 'zh') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'zh';
+}
+
+function loadInitialTheme(): Theme {
+  try {
+    const saved = localStorage.getItem('arch-lens-theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'dark';
+}
+
 export default function App() {
+  // Language & Theme
+  const [lang, setLang] = useState<Lang>(loadInitialLang);
+  const [theme, setTheme] = useState<Theme>(loadInitialTheme);
+  const t = I18N[lang];
+  const isDark = theme === 'dark';
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('arch-lens-lang', lang);
+    } catch {}
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  }, [lang]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('arch-lens-theme', theme);
+    } catch {}
+  }, [theme]);
+
   // Backend connection & raw canonical graph state
   const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'demo'>('connecting');
   const [workspaceName, setWorkspaceName] = useState(DEMO_SNAPSHOT.workspace_name);
@@ -77,7 +116,6 @@ export default function App() {
   } | null>(null);
 
   // Realtime telemetry, export modal, toasts
-  const [patchCount, setPatchCount] = useState(0);
   const [latencyMs, setLatencyMs] = useState(24);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -88,7 +126,7 @@ export default function App() {
       const id = `${Date.now()}-${Math.random()}`;
       setToasts((prev) => [...prev.slice(-3), { id, title, message, variant }]);
       setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
+        setToasts((prev) => prev.filter((toast) => toast.id !== id));
       }, 4200);
     },
     []
@@ -111,7 +149,6 @@ export default function App() {
 
   const { crates, nodes, edges, diagnostics, allCrateIds } = projected;
 
-  // Auto-fit viewport to currently rendered crates
   const fitViewportToCrates = useCallback((targetCrates: CrateView[]) => {
     if (targetCrates.length === 0) return;
     const minX = Math.min(...targetCrates.map((c) => c.x));
@@ -122,7 +159,7 @@ export default function App() {
     const availH = Math.max(460, window.innerHeight - 135);
     const contentW = Math.max(1, maxX - minX + 80);
     const contentH = Math.max(1, maxY - minY + 80);
-    const fitScale = Math.min(1.0, Math.max(0.42, Math.min(availW / contentW, availH / contentH)));
+    const fitScale = Math.min(1.0, Math.max(0.35, Math.min(availW / contentW, availH / contentH)));
     const offsetX = Math.round((availW - (maxX - minX) * fitScale) / 2 - minX * fitScale);
     const offsetY = Math.round(
       Math.max(20, (availH - (maxY - minY) * fitScale) / 2 - minY * fitScale)
@@ -130,7 +167,6 @@ export default function App() {
     setTransform({ x: offsetX, y: offsetY, scale: Number(fitScale.toFixed(2)) });
   }, []);
 
-  // Re-fit smoothly whenever display level or crate scope changes
   useEffect(() => {
     fitViewportToCrates(crates);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -163,12 +199,12 @@ export default function App() {
 
       const errorCount = patch.diagnostics.filter((d) => d.severity === 'error').length;
       addToast(
-        `WebSocket GraphPatch (${patch.latency_ms}ms)`,
-        `增量更新：+${patch.upserted_nodes.length} / -${patch.removed_nodes.length} 节点，当前 ${errorCount} 条违规告警。`,
+        t.toastPatchTitle(patch.latency_ms),
+        t.toastPatchMsg(patch.upserted_nodes.length, patch.removed_nodes.length, errorCount),
         errorCount > 0 ? 'error' : 'success'
       );
     },
-    [addToast]
+    [addToast, t]
   );
 
   // Connect to live Rust backend (/api/snapshot + /ws), fallback to DEMO_SNAPSHOT
@@ -255,12 +291,12 @@ export default function App() {
       }
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(null), 1800);
-      addToast('已复制', '内容已复制到剪贴板。', 'success');
+      addToast(t.toastCopiedTitle, t.toastCopiedMsg, 'success');
     },
-    [addToast]
+    [addToast, t]
   );
 
-  // Canvas drag & pan handlers
+  // Canvas drag, pan & smooth cursor-centered mouse wheel zoom
   const handleMouseDown = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('[data-interactive="true"]')) return;
     setIsPanning(true);
@@ -303,16 +339,19 @@ export default function App() {
     draggingCrateRef.current = null;
   };
 
-  const handleWheel = (e: React.WheelEvent) => {
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      const delta = e.deltaY > 0 ? -0.08 : 0.08;
-      setTransform((prev) => ({
-        ...prev,
-        scale: Math.min(1.6, Math.max(0.4, prev.scale + delta)),
-      }));
-    }
-  };
+  const handleWheelZoom = useCallback((cursorX: number, cursorY: number, deltaY: number) => {
+    setTransform((prev) => {
+      const factor = deltaY < 0 ? 1.1 : 0.9;
+      const nextScale = Math.min(2.0, Math.max(0.3, Number((prev.scale * factor).toFixed(3))));
+      if (nextScale === prev.scale) return prev;
+      const ratio = nextScale / prev.scale;
+      return {
+        scale: nextScale,
+        x: Math.round(cursorX - (cursorX - prev.x) * ratio),
+        y: Math.round(cursorY - (cursorY - prev.y) * ratio),
+      };
+    });
+  }, []);
 
   // Metrics & Focus Mode
   const nodeMetricsMap = useMemo(() => {
@@ -353,104 +392,9 @@ export default function App() {
     return null;
   }, [selectedNodeId, activeDiagId, edges, diagnostics]);
 
-  // Simulate AI GraphPatch on raw backend graph (works seamlessly across all 3 display levels!)
-  const handleSimulateAiPatch = () => {
-    const nextPatch = patchCount + 1;
-    setPatchCount(nextPatch);
-    const simulatedLatency = Math.floor(18 + Math.random() * 24);
-    setLatencyMs(simulatedLatency);
-
-    const newNodeId = 'arch_core::ai_ctx::AiContextBuilder';
-    const newModId = 'arch_core::ai_ctx';
-    const infraTarget =
-      rawNodes.find(
-        (n) => n.crate_id === 'arch-parser' && typeof n.kind === 'object' && 'Struct' in n.kind
-      ) || rawNodes.find((n) => n.crate_id === 'arch-parser');
-    const coreTarget =
-      rawNodes.find((n) => n.label === 'CodeGraph') ||
-      rawNodes.find((n) => n.crate_id === 'arch-core' && n.kind !== 'Module');
-
-    if (!infraTarget || !coreTarget) return;
-
-    if (nextPatch % 2 === 1) {
-      const addedNodes: BackendGraphNode[] = [
-        {
-          id: newModId,
-          label: 'ai_ctx',
-          parent_id: 'arch-core',
-          crate_id: 'arch-core',
-          kind: 'Module',
-          location: { file: 'crates/arch-core/src/ai_ctx.rs', line: 1, col: 1 },
-          metrics: { loc: 168, fan_in: 0, fan_out: 2, mutex_count: 2, unsafe_count: 0 },
-          diff_status: 'Added',
-        },
-        {
-          id: newNodeId,
-          label: 'AiContextBuilder',
-          parent_id: newModId,
-          crate_id: 'arch-core',
-          kind: { Struct: { visibility: 'Pub' } },
-          location: { file: 'crates/arch-core/src/ai_ctx.rs', line: 11, col: 1 },
-          metrics: { loc: 168, fan_in: 0, fan_out: 2, mutex_count: 2, unsafe_count: 0 },
-          diff_status: 'Added',
-        },
-      ];
-      const addedEdges: BackendGraphEdge[] = [
-        {
-          id: 'e-ai-1',
-          source: newNodeId,
-          target: coreTarget.id,
-          kind: 'ComposesField',
-          diff_status: 'Added',
-          violation: null,
-        },
-        {
-          id: 'e-ai-violation',
-          source: newNodeId,
-          target: infraTarget.id,
-          kind: 'Imports',
-          diff_status: 'Added',
-          violation: 'ArchRuleViolation',
-        },
-      ];
-      const addedDiag: BackendDiagnostic = {
-        id: 'diag-ai-1',
-        rule: 'ArchRuleViolation',
-        severity: 'error',
-        title: `AI 新增跨层依赖: AiContextBuilder -> ${infraTarget.label}`,
-        message: 'GraphPatch 拦截：arch-core (Domain) 禁止直接访问 arch-parser (Infra)！',
-        nodes: [newNodeId, newModId, infraTarget.id],
-        edges: ['e-ai-violation'],
-      };
-
-      setRawNodes((prev) => [...prev.filter((n) => n.id !== newNodeId && n.id !== newModId), ...addedNodes]);
-      setRawEdges((prev) => [
-        ...prev.filter((e) => e.id !== 'e-ai-1' && e.id !== 'e-ai-violation'),
-        ...addedEdges,
-      ]);
-      setRawDiagnostics((prev) => [addedDiag, ...prev.filter((d) => d.id !== 'diag-ai-1')]);
-      setShowAiDiff(true);
-      setShowViolations(true);
-      addToast(
-        `WebSocket GraphPatch (${simulatedLatency}ms)`,
-        '检测到 AI 新增 AiContextBuilder，并触发 1 条分层越界告警！',
-        'error'
-      );
-    } else {
-      setRawEdges((prev) => prev.filter((e) => e.id !== 'e-ai-violation'));
-      setRawDiagnostics((prev) => prev.filter((d) => d.id !== 'diag-ai-1'));
-      addToast(
-        `WebSocket GraphPatch (${simulatedLatency}ms)`,
-        'AI 已移除 AiContextBuilder 越界依赖，架构恢复合规。',
-        'success'
-      );
-    }
-  };
-
   const handleReset = () => {
     cratePositionsRef.current.clear();
     setDragOverrides({});
-    setPatchCount(0);
     setSelectedNodeId(null);
     setActiveDiagId(null);
     setCollapsedCrates({});
@@ -468,7 +412,7 @@ export default function App() {
       ingestSnapshot(DEMO_SNAPSHOT);
     }
     fitViewportToCrates(crates);
-    addToast('工作区已重置', '已恢复最新图谱快照与默认分层布局。', 'info');
+    addToast(t.toastResetTitle, t.toastResetMsg, 'info');
   };
 
   // Sidebar tree reflects all non-Crate symbols for current view level (or types in overview)
@@ -503,7 +447,13 @@ export default function App() {
   );
 
   return (
-    <div className="h-screen w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden select-none">
+    <div
+      className={`h-screen w-screen flex flex-col overflow-hidden select-none transition-colors ${
+        isDark
+          ? 'bg-slate-950 text-slate-100'
+          : 'theme-light bg-slate-50 text-slate-900'
+      }`}
+    >
       {/* 1. Top Header Bar */}
       <HeaderBar
         workspaceName={workspaceName}
@@ -513,11 +463,15 @@ export default function App() {
         showAiDiff={showAiDiff}
         showViolations={showViolations}
         showHeatmap={showHeatmap}
+        lang={lang}
+        theme={theme}
+        t={t}
         onChangeEdgeStyle={setEdgeStyle}
         onToggleAiDiff={() => setShowAiDiff((v) => !v)}
         onToggleViolations={() => setShowViolations((v) => !v)}
         onToggleHeatmap={() => setShowHeatmap((v) => !v)}
-        onSimulateAiPatch={handleSimulateAiPatch}
+        onToggleLang={() => setLang((prev) => (prev === 'zh' ? 'en' : 'zh'))}
+        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onOpenExport={() => setExportModalOpen(true)}
         onReset={handleReset}
       />
@@ -531,6 +485,8 @@ export default function App() {
         visibleCrateCount={crates.length}
         visibleNodeCount={nodes.length}
         visibleEdgeCount={edges.length}
+        theme={theme}
+        t={t}
         onChangeViewLevel={handleChangeViewLevel}
         onChangeScopeCrate={handleChangeScopeCrate}
         onToggleEdgeKind={(kind) =>
@@ -549,6 +505,8 @@ export default function App() {
           selectedNodeId={selectedNodeId}
           activeDiagId={activeDiagId}
           searchQuery={searchQuery}
+          theme={theme}
+          t={t}
           onSearchChange={setSearchQuery}
           onToggleTreeCrate={(crateId) =>
             setExpandedTreeCrates((prev) => ({ ...prev, [crateId]: !(prev[crateId] ?? true) }))
@@ -588,10 +546,12 @@ export default function App() {
           focusSet={focusSet}
           transform={transform}
           isPanning={isPanning}
+          theme={theme}
+          t={t}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
-          onWheel={handleWheel}
+          onWheelZoom={handleWheelZoom}
           onClearSelection={() => {
             setSelectedNodeId(null);
             setActiveDiagId(null);
@@ -608,7 +568,7 @@ export default function App() {
           onZoomChange={(delta) =>
             setTransform((p) => ({
               ...p,
-              scale: Math.min(1.6, Math.max(0.4, Number((p.scale + delta).toFixed(2)))),
+              scale: Math.min(2.0, Math.max(0.3, Number((p.scale + delta).toFixed(2)))),
             }))
           }
           onFitView={() => fitViewportToCrates(crates)}
@@ -624,12 +584,14 @@ export default function App() {
             workspaceRoot={workspaceRoot}
             inspectorTab={inspectorTab}
             copiedKey={copiedKey}
+            theme={theme}
+            t={t}
             onChangeTab={setInspectorTab}
             onSelectNodeId={(id) => setSelectedNodeId(id)}
             onClose={() => setSelectedNodeId(null)}
             onCopy={handleCopy}
             onOpenVsCode={(url) => {
-              addToast('唤起本地 VS Code', url, 'info');
+              addToast(t.toastVsCodeTitle, url, 'info');
               window.location.href = url;
             }}
           />
@@ -645,25 +607,33 @@ export default function App() {
         nodes={sidebarNodes}
         edges={edges}
         copiedKey={copiedKey}
+        theme={theme}
+        t={t}
         onClose={() => setExportModalOpen(false)}
         onCopy={handleCopy}
       />
 
       {/* Toast Stack */}
       <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
-        {toasts.map((t) => (
+        {toasts.map((toast) => (
           <div
-            key={t.id}
+            key={toast.id}
             className={`pointer-events-auto px-3.5 py-2.5 rounded-lg border shadow-2xl backdrop-blur text-xs ${
-              t.variant === 'error'
-                ? 'bg-rose-950/90 border-rose-500/60 text-rose-100'
-                : t.variant === 'success'
-                ? 'bg-emerald-950/90 border-emerald-500/60 text-emerald-100'
-                : 'bg-slate-900/95 border-slate-700 text-slate-100'
+              toast.variant === 'error'
+                ? isDark
+                  ? 'bg-rose-950/90 border-rose-500/60 text-rose-100'
+                  : 'bg-rose-50 border-rose-300 text-rose-900'
+                : toast.variant === 'success'
+                ? isDark
+                  ? 'bg-emerald-950/90 border-emerald-500/60 text-emerald-100'
+                  : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                : isDark
+                ? 'bg-slate-900/95 border-slate-700 text-slate-100'
+                : 'bg-white border-slate-300 text-slate-900'
             }`}
           >
-            <div className="font-mono font-semibold mb-0.5">{t.title}</div>
-            <div className="opacity-85 leading-snug">{t.message}</div>
+            <div className="font-mono font-semibold mb-0.5">{toast.title}</div>
+            <div className="opacity-85 leading-snug">{toast.message}</div>
           </div>
         ))}
       </div>
