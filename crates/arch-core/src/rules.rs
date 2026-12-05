@@ -17,6 +17,8 @@ pub struct MetricsConfig {
     pub warn_on_arc_mutex_density: usize,
     #[serde(default = "default_max_pub_ratio")]
     pub max_pub_ratio: f64,
+    #[serde(default)]
+    pub ignore_visibility_files: Vec<String>,
 }
 
 fn default_max_file_lines() -> usize {
@@ -39,6 +41,7 @@ impl Default for MetricsConfig {
             max_fan_out: default_max_fan_out(),
             warn_on_arc_mutex_density: default_warn_on_arc_mutex_density(),
             max_pub_ratio: default_max_pub_ratio(),
+            ignore_visibility_files: Vec::new(),
         }
     }
 }
@@ -312,8 +315,14 @@ impl RuleEngine {
                 });
             }
 
-            // 3. High fan-out
-            if node.metrics.fan_out > m.max_fan_out {
+            // 3. High fan-out (skip crate-root re-export facades like lib.rs / mod.rs)
+            let is_reexport_facade = matches!(node.kind, NodeKind::Module)
+                && node
+                    .location
+                    .as_ref()
+                    .map(|l| l.file.ends_with("/lib.rs") || l.file == "lib.rs")
+                    .unwrap_or(false);
+            if !is_reexport_facade && node.metrics.fan_out > m.max_fan_out {
                 diagnostics.push(Diagnostic {
                     id: format!("fanout:{}", node.id),
                     rule: "MaxFanOutWarning".to_string(),
@@ -330,6 +339,12 @@ impl RuleEngine {
         }
 
         // 4. Visibility leak in non-entrypoint files
+        let vis_ignore_matchers: Vec<GlobMatcher> = m
+            .ignore_visibility_files
+            .iter()
+            .filter_map(|p| Glob::new(p).ok().map(|g| g.compile_matcher()))
+            .collect();
+
         let mut sorted_files: Vec<(&String, &(usize, usize, NodeId))> =
             file_visibility_stats.iter().collect();
         sorted_files.sort_by(|a, b| a.0.cmp(b.0));
@@ -340,6 +355,7 @@ impl RuleEngine {
                 || file_path.ends_with("/mod.rs")
                 || file_path == "lib.rs"
                 || file_path == "main.rs"
+                || vis_ignore_matchers.iter().any(|gm| gm.is_match(file_path))
             {
                 continue;
             }

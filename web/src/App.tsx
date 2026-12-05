@@ -1,27 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Box,
-  ChevronDown,
-  ChevronRight,
-  Eye,
-  Lock,
-  Maximize2,
-  Minus,
-  Plus,
-} from 'lucide-react';
 import { ExportModal } from './components/ExportModal';
+import { GraphCanvas } from './components/GraphCanvas';
 import { HeaderBar } from './components/HeaderBar';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LeftSidebar } from './components/LeftSidebar';
-import {
-  INITIAL_CRATES,
-  INITIAL_DIAGNOSTICS,
-  INITIAL_EDGES,
-  INITIAL_NODES,
-} from './demoData';
-import { computeEdgePath, KIND_STYLES, NODE_HEIGHT, NODE_WIDTH } from './edgePaths';
-import { applySnapshotToLayout, layoutBackendGraph } from './layout';
+import { ViewControlBar } from './components/ViewControlBar';
+import { DEMO_SNAPSHOT } from './demoData';
+import { layoutByViewLevel } from './layout';
 import type {
   BackendDiagnostic,
   BackendGraphEdge,
@@ -30,27 +15,40 @@ import type {
   BackendGraphSnapshot,
   CrateView,
   DiagnosticView,
+  EdgeKindFilter,
   EdgeStyle,
   EdgeView,
   NodeView,
   ToastItem,
+  ViewLevel,
 } from './types';
 
-export default function App() {
-  // Backend connection & live raw state
-  const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'demo'>('connecting');
-  const [workspaceName, setWorkspaceName] = useState('rust-arch-lens');
-  const [workspaceRoot, setWorkspaceRoot] = useState('');
-  const rawNodesRef = useRef<Map<string, BackendGraphNode>>(new Map());
-  const rawEdgesRef = useRef<Map<string, BackendGraphEdge>>(new Map());
-  const rawDiagsRef = useRef<BackendDiagnostic[]>([]);
-  const cratePositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+const DEFAULT_EDGE_FILTER: EdgeKindFilter = {
+  Implements: true,
+  SuperTrait: true,
+  Composes: true,
+  Imports: true,
+};
 
-  // Rendered graph state
-  const [crates, setCrates] = useState<CrateView[]>(INITIAL_CRATES);
-  const [nodes, setNodes] = useState<NodeView[]>(INITIAL_NODES);
-  const [edges, setEdges] = useState<EdgeView[]>(INITIAL_EDGES);
-  const [diagnostics, setDiagnostics] = useState<DiagnosticView[]>(INITIAL_DIAGNOSTICS);
+export default function App() {
+  // Backend connection & raw canonical graph state
+  const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'demo'>('connecting');
+  const [workspaceName, setWorkspaceName] = useState(DEMO_SNAPSHOT.workspace_name);
+  const [workspaceRoot, setWorkspaceRoot] = useState('');
+  const [rawNodes, setRawNodes] = useState<BackendGraphNode[]>(DEMO_SNAPSHOT.nodes);
+  const [rawEdges, setRawEdges] = useState<BackendGraphEdge[]>(DEMO_SNAPSHOT.edges);
+  const [rawDiagnostics, setRawDiagnostics] = useState<BackendDiagnostic[]>(
+    DEMO_SNAPSHOT.diagnostics
+  );
+
+  // Display Hierarchy Level, Crate Scope & Type Edge Filters
+  const [viewLevel, setViewLevel] = useState<ViewLevel>('overview');
+  const [scopeCrateId, setScopeCrateId] = useState<string | null>(null);
+  const [edgeKindFilter, setEdgeKindFilter] = useState<EdgeKindFilter>(DEFAULT_EDGE_FILTER);
+
+  // Dragged crate overrides per view level
+  const cratePositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const [dragOverrides, setDragOverrides] = useState<Record<string, { x: number; y: number }>>({});
 
   // View & layer toggles
   const [edgeStyle, setEdgeStyle] = useState<EdgeStyle>('bezier');
@@ -67,7 +65,7 @@ export default function App() {
   const [inspectorTab, setInspectorTab] = useState<'deps' | 'mcp'>('deps');
 
   // Canvas pan & zoom
-  const [transform, setTransform] = useState({ x: 20, y: 10, scale: 0.9 });
+  const [transform, setTransform] = useState({ x: 20, y: 20, scale: 0.92 });
   const [isPanning, setIsPanning] = useState(false);
   const panStartRef = useRef({ x: 0, y: 0 });
   const draggingCrateRef = useRef<{
@@ -96,55 +94,72 @@ export default function App() {
     []
   );
 
-  // Apply full snapshot from Rust backend
+  // Derive positioned view model from raw backend graph + active display level / scope / filters
+  const projected = useMemo(() => {
+    const base = layoutByViewLevel(rawNodes, rawEdges, rawDiagnostics, {
+      viewLevel,
+      scopeCrateId,
+      edgeKindFilter,
+      existingCratePos: cratePositionsRef.current,
+    });
+    const cratesWithDrags: CrateView[] = base.crates.map((c) => {
+      const ov = dragOverrides[c.id];
+      return ov ? { ...c, x: ov.x, y: ov.y } : c;
+    });
+    return { ...base, crates: cratesWithDrags };
+  }, [rawNodes, rawEdges, rawDiagnostics, viewLevel, scopeCrateId, edgeKindFilter, dragOverrides]);
+
+  const { crates, nodes, edges, diagnostics, allCrateIds } = projected;
+
+  // Auto-fit viewport to currently rendered crates
+  const fitViewportToCrates = useCallback((targetCrates: CrateView[]) => {
+    if (targetCrates.length === 0) return;
+    const minX = Math.min(...targetCrates.map((c) => c.x));
+    const minY = Math.min(...targetCrates.map((c) => c.y));
+    const maxX = Math.max(...targetCrates.map((c) => c.x + c.width));
+    const maxY = Math.max(...targetCrates.map((c) => c.y + c.height));
+    const availW = Math.max(600, window.innerWidth - 320);
+    const availH = Math.max(460, window.innerHeight - 135);
+    const contentW = Math.max(1, maxX - minX + 80);
+    const contentH = Math.max(1, maxY - minY + 80);
+    const fitScale = Math.min(1.0, Math.max(0.42, Math.min(availW / contentW, availH / contentH)));
+    const offsetX = Math.round((availW - (maxX - minX) * fitScale) / 2 - minX * fitScale);
+    const offsetY = Math.round(
+      Math.max(20, (availH - (maxY - minY) * fitScale) / 2 - minY * fitScale)
+    );
+    setTransform({ x: offsetX, y: offsetY, scale: Number(fitScale.toFixed(2)) });
+  }, []);
+
+  // Re-fit smoothly whenever display level or crate scope changes
+  useEffect(() => {
+    fitViewportToCrates(crates);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewLevel, scopeCrateId, wsStatus]);
+
   const ingestSnapshot = useCallback((snap: BackendGraphSnapshot) => {
     setWorkspaceName(snap.workspace_name);
     setWorkspaceRoot(snap.workspace_root);
-
-    const nodeMap = new Map<string, BackendGraphNode>();
-    snap.nodes.forEach((n) => nodeMap.set(n.id, n));
-    rawNodesRef.current = nodeMap;
-
-    const edgeMap = new Map<string, BackendGraphEdge>();
-    snap.edges.forEach((e) => edgeMap.set(e.id, e));
-    rawEdgesRef.current = edgeMap;
-    rawDiagsRef.current = snap.diagnostics;
-
-    const laid = applySnapshotToLayout(snap, cratePositionsRef.current);
-    setCrates(laid.crates);
-    setNodes(laid.nodes);
-    setEdges(laid.edges);
-    setDiagnostics(laid.diagnostics);
-
-    setExpandedTreeCrates((prev) => {
-      const next = { ...prev };
-      laid.crates.forEach((c) => {
-        if (next[c.id] === undefined) next[c.id] = true;
-      });
-      return next;
-    });
+    setRawNodes(snap.nodes);
+    setRawEdges(snap.edges);
+    setRawDiagnostics(snap.diagnostics);
   }, []);
 
-  // Apply incremental WebSocket GraphPatch from Rust backend
   const ingestPatch = useCallback(
     (patch: BackendGraphPatch) => {
       setLatencyMs(Math.max(1, patch.latency_ms));
-      patch.removed_nodes.forEach((id) => rawNodesRef.current.delete(id));
-      patch.upserted_nodes.forEach((n) => rawNodesRef.current.set(n.id, n));
-      patch.removed_edges.forEach((id) => rawEdgesRef.current.delete(id));
-      patch.upserted_edges.forEach((e) => rawEdgesRef.current.set(e.id, e));
-      rawDiagsRef.current = patch.diagnostics;
-
-      const laid = layoutBackendGraph(
-        Array.from(rawNodesRef.current.values()),
-        Array.from(rawEdgesRef.current.values()),
-        rawDiagsRef.current,
-        cratePositionsRef.current
-      );
-      setCrates(laid.crates);
-      setNodes(laid.nodes);
-      setEdges(laid.edges);
-      setDiagnostics(laid.diagnostics);
+      setRawNodes((prev) => {
+        const map = new Map(prev.map((n) => [n.id, n]));
+        patch.removed_nodes.forEach((id) => map.delete(id));
+        patch.upserted_nodes.forEach((n) => map.set(n.id, n));
+        return Array.from(map.values());
+      });
+      setRawEdges((prev) => {
+        const map = new Map(prev.map((e) => [e.id, e]));
+        patch.removed_edges.forEach((id) => map.delete(id));
+        patch.upserted_edges.forEach((e) => map.set(e.id, e));
+        return Array.from(map.values());
+      });
+      setRawDiagnostics(patch.diagnostics);
 
       const errorCount = patch.diagnostics.filter((d) => d.severity === 'error').length;
       addToast(
@@ -156,7 +171,7 @@ export default function App() {
     [addToast]
   );
 
-  // Connect to live Rust backend (/api/snapshot + /ws), with clean fallback to interactive demo mode
+  // Connect to live Rust backend (/api/snapshot + /ws), fallback to DEMO_SNAPSHOT
   useEffect(() => {
     let ws: WebSocket | null = null;
     let alive = true;
@@ -193,9 +208,7 @@ export default function App() {
           if (alive) setWsStatus('demo');
         };
       } catch {
-        if (alive) {
-          setWsStatus('demo');
-        }
+        if (alive) setWsStatus('demo');
       }
     };
 
@@ -206,12 +219,34 @@ export default function App() {
     };
   }, [ingestSnapshot, ingestPatch]);
 
-  // Keep crate positions ref synced when user drags crates
-  useEffect(() => {
-    const map = new Map<string, { x: number; y: number }>();
-    crates.forEach((c) => map.set(c.id, { x: c.x, y: c.y }));
-    cratePositionsRef.current = map;
-  }, [crates]);
+  const handleChangeViewLevel = useCallback((level: ViewLevel) => {
+    cratePositionsRef.current.clear();
+    setDragOverrides({});
+    setSelectedNodeId(null);
+    setActiveDiagId(null);
+    setCollapsedCrates({});
+    if (level === 'overview') {
+      setScopeCrateId(null);
+    }
+    setViewLevel(level);
+  }, []);
+
+  const handleChangeScopeCrate = useCallback((crateId: string | null) => {
+    cratePositionsRef.current.clear();
+    setDragOverrides({});
+    setSelectedNodeId(null);
+    setActiveDiagId(null);
+    setScopeCrateId(crateId);
+  }, []);
+
+  const handleDrillDownCrate = useCallback((crateId: string) => {
+    cratePositionsRef.current.clear();
+    setDragOverrides({});
+    setSelectedNodeId(null);
+    setActiveDiagId(null);
+    setScopeCrateId(crateId);
+    setViewLevel('modules');
+  }, []);
 
   const handleCopy = useCallback(
     (text: string, key: string) => {
@@ -225,18 +260,7 @@ export default function App() {
     [addToast]
   );
 
-  const getHeatmapStyle = useCallback(
-    (node: NodeView) => {
-      if (!showHeatmap) return '';
-      const score = node.loc + node.mutexCount * 120 + node.unsafeCount * 200;
-      if (score >= 600) return 'bg-rose-950/85 border-rose-500/70';
-      if (score >= 350) return 'bg-amber-950/75 border-amber-500/60';
-      return 'bg-emerald-950/50 border-emerald-700/50';
-    },
-    [showHeatmap]
-  );
-
-  // Canvas drag & pan
+  // Canvas drag & pan handlers
   const handleMouseDown = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('[data-interactive="true"]')) return;
     setIsPanning(true);
@@ -260,11 +284,10 @@ export default function App() {
       const { id, startX, startY, origX, origY } = draggingCrateRef.current;
       const dx = (e.clientX - startX) / transform.scale;
       const dy = (e.clientY - startY) / transform.scale;
-      setCrates((prev) =>
-        prev.map((c) =>
-          c.id === id ? { ...c, x: Math.round(origX + dx), y: Math.round(origY + dy) } : c
-        )
-      );
+      const nx = Math.round(origX + dx);
+      const ny = Math.round(origY + dy);
+      cratePositionsRef.current.set(id, { x: nx, y: ny });
+      setDragOverrides((prev) => ({ ...prev, [id]: { x: nx, y: ny } }));
       return;
     }
     if (!isPanning) return;
@@ -291,7 +314,7 @@ export default function App() {
     }
   };
 
-  // Compute Fan-in / Fan-out
+  // Metrics & Focus Mode
   const nodeMetricsMap = useMemo(() => {
     const map: Record<string, { fanIn: number; fanOut: number }> = {};
     nodes.forEach((n) => {
@@ -304,7 +327,6 @@ export default function App() {
     return map;
   }, [nodes, edges]);
 
-  // Focus Mode (Ego-Graph / Diagnostic highlight)
   const focusSet = useMemo(() => {
     if (activeDiagId) {
       const diag = diagnostics.find((d) => d.id === activeDiagId);
@@ -331,112 +353,92 @@ export default function App() {
     return null;
   }, [selectedNodeId, activeDiagId, edges, diagnostics]);
 
-  // Detect reciprocal edge pairs so reverse arrows curve away cleanly
-  const reverseEdgeIds = useMemo(() => {
-    const pairSeen = new Set<string>();
-    const rev = new Set<string>();
-    for (const e of edges) {
-      const forward = `${e.source}:::${e.target}`;
-      const backward = `${e.target}:::${e.source}`;
-      if (pairSeen.has(backward)) {
-        rev.add(e.id);
-      } else {
-        pairSeen.add(forward);
-      }
-    }
-    return rev;
-  }, [edges]);
-
-  // Simulate AI GraphPatch (interactive guardrail demo)
+  // Simulate AI GraphPatch on raw backend graph (works seamlessly across all 3 display levels!)
   const handleSimulateAiPatch = () => {
     const nextPatch = patchCount + 1;
     setPatchCount(nextPatch);
-    const simulatedLatency = Math.floor(20 + Math.random() * 25);
+    const simulatedLatency = Math.floor(18 + Math.random() * 24);
     setLatencyMs(simulatedLatency);
 
-    const targetCrate = crates.find((c) => c.id === 'arch-core') || crates[0];
-    const infraNode = nodes.find((n) => n.crateId === 'arch-parser') || nodes[nodes.length - 1];
-    const coreTarget = nodes.find((n) => n.crateId === targetCrate?.id) || nodes[0];
-    if (!targetCrate || !infraNode || !coreTarget) return;
+    const newNodeId = 'arch_core::ai_ctx::AiContextBuilder';
+    const newModId = 'arch_core::ai_ctx';
+    const infraTarget =
+      rawNodes.find(
+        (n) => n.crate_id === 'arch-parser' && typeof n.kind === 'object' && 'Struct' in n.kind
+      ) || rawNodes.find((n) => n.crate_id === 'arch-parser');
+    const coreTarget =
+      rawNodes.find((n) => n.label === 'CodeGraph') ||
+      rawNodes.find((n) => n.crate_id === 'arch-core' && n.kind !== 'Module');
 
-    const newNodeId = `${targetCrate.id.replace(/-/g, '_')}::AiContextBuilder`;
+    if (!infraTarget || !coreTarget) return;
 
     if (nextPatch % 2 === 1) {
-      if (!nodes.some((n) => n.id === newNodeId)) {
-        const existingInCrate = nodes.filter((n) => n.crateId === targetCrate.id);
-        const maxRy = existingInCrate.reduce((m, n) => Math.max(m, n.ry), 56);
-        const newRy = maxRy + NODE_HEIGHT + 16;
+      const addedNodes: BackendGraphNode[] = [
+        {
+          id: newModId,
+          label: 'ai_ctx',
+          parent_id: 'arch-core',
+          crate_id: 'arch-core',
+          kind: 'Module',
+          location: { file: 'crates/arch-core/src/ai_ctx.rs', line: 1, col: 1 },
+          metrics: { loc: 168, fan_in: 0, fan_out: 2, mutex_count: 2, unsafe_count: 0 },
+          diff_status: 'Added',
+        },
+        {
+          id: newNodeId,
+          label: 'AiContextBuilder',
+          parent_id: newModId,
+          crate_id: 'arch-core',
+          kind: { Struct: { visibility: 'Pub' } },
+          location: { file: 'crates/arch-core/src/ai_ctx.rs', line: 11, col: 1 },
+          metrics: { loc: 168, fan_in: 0, fan_out: 2, mutex_count: 2, unsafe_count: 0 },
+          diff_status: 'Added',
+        },
+      ];
+      const addedEdges: BackendGraphEdge[] = [
+        {
+          id: 'e-ai-1',
+          source: newNodeId,
+          target: coreTarget.id,
+          kind: 'ComposesField',
+          diff_status: 'Added',
+          violation: null,
+        },
+        {
+          id: 'e-ai-violation',
+          source: newNodeId,
+          target: infraTarget.id,
+          kind: 'Imports',
+          diff_status: 'Added',
+          violation: 'ArchRuleViolation',
+        },
+      ];
+      const addedDiag: BackendDiagnostic = {
+        id: 'diag-ai-1',
+        rule: 'ArchRuleViolation',
+        severity: 'error',
+        title: `AI 新增跨层依赖: AiContextBuilder -> ${infraTarget.label}`,
+        message: 'GraphPatch 拦截：arch-core (Domain) 禁止直接访问 arch-parser (Infra)！',
+        nodes: [newNodeId, newModId, infraTarget.id],
+        edges: ['e-ai-violation'],
+      };
 
-        setNodes((prev) => [
-          ...prev,
-          {
-            id: newNodeId,
-            crateId: targetCrate.id,
-            label: 'AiContextBuilder',
-            kind: 'Struct',
-            visibility: 'pub',
-            file: `crates/${targetCrate.id}/src/ai_ctx.rs`,
-            line: 11,
-            col: 1,
-            rx: 20,
-            ry: newRy,
-            loc: 168,
-            mutexCount: 2,
-            unsafeCount: 0,
-            isAiAdded: true,
-            diffStatus: 'Added',
-          },
-        ]);
-        setCrates((prev) =>
-          prev.map((c) =>
-            c.id === targetCrate.id
-              ? { ...c, height: Math.max(c.height, newRy + NODE_HEIGHT + 24) }
-              : c
-          )
-        );
-        setEdges((prev) => [
-          ...prev,
-          {
-            id: 'e-ai-1',
-            source: newNodeId,
-            target: coreTarget.id,
-            kind: 'Composes',
-            isAiAdded: true,
-          },
-          {
-            id: 'e-ai-violation',
-            source: newNodeId,
-            target: infraNode.id,
-            kind: 'Imports',
-            isAiAdded: true,
-            violation: 'ArchRuleViolation',
-          },
-        ]);
-        setDiagnostics((prev) => [
-          {
-            id: 'diag-ai-1',
-            severity: 'ERROR',
-            code: 'ArchRuleViolation',
-            title: `AI 新增跨层依赖: AiContextBuilder -> ${infraNode.label}`,
-            detail: `GraphPatch 拦截：${targetCrate.id} 禁止直接访问 ${infraNode.crateId}！`,
-            nodeIds: [newNodeId, infraNode.id],
-            edgeIds: ['e-ai-violation'],
-          },
-          ...prev,
-        ]);
-        setSelectedNodeId(newNodeId);
-        setActiveDiagId(null);
-        setShowAiDiff(true);
-        setShowViolations(true);
-        addToast(
-          `WebSocket GraphPatch (${simulatedLatency}ms)`,
-          '检测到 AI 新增 AiContextBuilder，并触发 1 条分层越界告警！',
-          'error'
-        );
-      }
+      setRawNodes((prev) => [...prev.filter((n) => n.id !== newNodeId && n.id !== newModId), ...addedNodes]);
+      setRawEdges((prev) => [
+        ...prev.filter((e) => e.id !== 'e-ai-1' && e.id !== 'e-ai-violation'),
+        ...addedEdges,
+      ]);
+      setRawDiagnostics((prev) => [addedDiag, ...prev.filter((d) => d.id !== 'diag-ai-1')]);
+      setShowAiDiff(true);
+      setShowViolations(true);
+      addToast(
+        `WebSocket GraphPatch (${simulatedLatency}ms)`,
+        '检测到 AI 新增 AiContextBuilder，并触发 1 条分层越界告警！',
+        'error'
+      );
     } else {
-      setEdges((prev) => prev.filter((e) => e.id !== 'e-ai-violation'));
-      setDiagnostics((prev) => prev.filter((d) => d.id !== 'diag-ai-1'));
+      setRawEdges((prev) => prev.filter((e) => e.id !== 'e-ai-violation'));
+      setRawDiagnostics((prev) => prev.filter((d) => d.id !== 'diag-ai-1'));
       addToast(
         `WebSocket GraphPatch (${simulatedLatency}ms)`,
         'AI 已移除 AiContextBuilder 越界依赖，架构恢复合规。',
@@ -445,14 +447,15 @@ export default function App() {
     }
   };
 
-  // Reset layout & reload live snapshot if connected
   const handleReset = () => {
     cratePositionsRef.current.clear();
+    setDragOverrides({});
     setPatchCount(0);
     setSelectedNodeId(null);
     setActiveDiagId(null);
     setCollapsedCrates({});
-    setTransform({ x: 20, y: 10, scale: 0.9 });
+    setScopeCrateId(null);
+    setEdgeKindFilter(DEFAULT_EDGE_FILTER);
 
     if (wsStatus === 'connected') {
       fetch('/api/snapshot')
@@ -462,37 +465,27 @@ export default function App() {
         })
         .catch(() => {});
     } else {
-      setCrates(INITIAL_CRATES);
-      setNodes(INITIAL_NODES);
-      setEdges(INITIAL_EDGES);
-      setDiagnostics(INITIAL_DIAGNOSTICS);
+      ingestSnapshot(DEMO_SNAPSHOT);
     }
+    fitViewportToCrates(crates);
     addToast('工作区已重置', '已恢复最新图谱快照与默认分层布局。', 'info');
   };
 
-  const getAnchorPoint = useCallback(
-    (nodeId: string) => {
-      const node = nodes.find((n) => n.id === nodeId);
-      if (!node) return { x: 0, y: 0 };
-      const crate = crates.find((c) => c.id === node.crateId);
-      if (!crate) return { x: 0, y: 0 };
-
-      if (collapsedCrates[crate.id]) {
-        return { x: crate.x + crate.width / 2, y: crate.y + 24 };
-      }
-      return {
-        x: crate.x + node.rx + NODE_WIDTH / 2,
-        y: crate.y + node.ry + NODE_HEIGHT / 2,
-      };
-    },
-    [nodes, crates, collapsedCrates]
-  );
+  // Sidebar tree reflects all non-Crate symbols for current view level (or types in overview)
+  const sidebarNodes = useMemo(() => {
+    if (viewLevel !== 'overview') return nodes;
+    return layoutByViewLevel(rawNodes, rawEdges, rawDiagnostics, {
+      viewLevel: 'types',
+      scopeCrateId: null,
+      edgeKindFilter: DEFAULT_EDGE_FILTER,
+    }).nodes;
+  }, [viewLevel, nodes, rawNodes, rawEdges, rawDiagnostics]);
 
   const filteredNodesByCrate = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const grouped: Record<string, NodeView[]> = {};
     crates.forEach((c) => {
-      grouped[c.id] = nodes.filter(
+      grouped[c.id] = sidebarNodes.filter(
         (n) =>
           n.crateId === c.id &&
           (!q ||
@@ -502,7 +495,7 @@ export default function App() {
       );
     });
     return grouped;
-  }, [crates, nodes, searchQuery]);
+  }, [crates, sidebarNodes, searchQuery]);
 
   const selectedNode = useMemo(
     () => nodes.find((n) => n.id === selectedNodeId) || null,
@@ -529,11 +522,27 @@ export default function App() {
         onReset={handleReset}
       />
 
-      {/* Main 3-column layout */}
+      {/* 2. Display Level Hierarchy & Scope / Relation Filters */}
+      <ViewControlBar
+        viewLevel={viewLevel}
+        scopeCrateId={scopeCrateId}
+        allCrateIds={allCrateIds}
+        edgeKindFilter={edgeKindFilter}
+        visibleCrateCount={crates.length}
+        visibleNodeCount={nodes.length}
+        visibleEdgeCount={edges.length}
+        onChangeViewLevel={handleChangeViewLevel}
+        onChangeScopeCrate={handleChangeScopeCrate}
+        onToggleEdgeKind={(kind) =>
+          setEdgeKindFilter((prev) => ({ ...prev, [kind]: !prev[kind] }))
+        }
+      />
+
+      {/* 3. Main 3-Column Layout */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         <LeftSidebar
           crates={crates}
-          nodes={nodes}
+          nodes={sidebarNodes}
           diagnostics={diagnostics}
           filteredNodesByCrate={filteredNodesByCrate}
           expandedTreeCrates={expandedTreeCrates}
@@ -545,411 +554,66 @@ export default function App() {
             setExpandedTreeCrates((prev) => ({ ...prev, [crateId]: !(prev[crateId] ?? true) }))
           }
           onSelectNode={(node) => {
+            if (viewLevel === 'overview') {
+              setViewLevel('types');
+            }
             setSelectedNodeId(node.id);
             setActiveDiagId(null);
             if (collapsedCrates[node.crateId]) {
               setCollapsedCrates((p) => ({ ...p, [node.crateId]: false }));
             }
           }}
-          onSelectDiagnostic={(diag) => {
+          onSelectDiagnostic={(diag: DiagnosticView) => {
+            if (viewLevel === 'overview') {
+              setViewLevel('modules');
+            }
             setActiveDiagId((curr) => (curr === diag.id ? null : diag.id));
             setSelectedNodeId(null);
             setShowViolations(true);
           }}
         />
 
-        {/* Interactive Graph Canvas */}
-        <main
+        <GraphCanvas
+          viewLevel={viewLevel}
+          crates={crates}
+          nodes={nodes}
+          edges={edges}
+          edgeStyle={edgeStyle}
+          showAiDiff={showAiDiff}
+          showViolations={showViolations}
+          showHeatmap={showHeatmap}
+          collapsedCrates={collapsedCrates}
+          selectedNodeId={selectedNodeId}
+          selectedNodeLabel={selectedNode?.label}
+          focusSet={focusSet}
+          transform={transform}
+          isPanning={isPanning}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
           onWheel={handleWheel}
-          onClick={(e) => {
-            if (!(e.target as HTMLElement).closest('[data-interactive="true"]')) {
-              setSelectedNodeId(null);
-              setActiveDiagId(null);
-            }
+          onClearSelection={() => {
+            setSelectedNodeId(null);
+            setActiveDiagId(null);
           }}
-          className={`flex-1 relative overflow-hidden bg-slate-950 dot-grid ${
-            isPanning ? 'cursor-grabbing' : 'cursor-grab'
-          }`}
-        >
-          {/* Focus Mode Floating Banner */}
-          {focusSet && (
-            <div
-              data-interactive="true"
-              className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-slate-900/95 border border-indigo-500/50 shadow-xl backdrop-blur"
-            >
-              <Eye className="w-3.5 h-3.5 text-indigo-400" />
-              <span className="text-xs text-slate-200">
-                {focusSet.mode === 'diagnostic'
-                  ? '诊断高亮模式：已聚焦违规链路'
-                  : `焦点模式 (Ego-Graph)：已高亮 ${selectedNode?.label} 的 1-hop 上下游`}
-              </span>
-              <button
-                onClick={() => {
-                  setSelectedNodeId(null);
-                  setActiveDiagId(null);
-                }}
-                className="text-xs px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
-              >
-                清除焦点
-              </button>
-            </div>
-          )}
+          onCrateDragStart={handleCrateDragStart}
+          onToggleCollapseCrate={(crateId) =>
+            setCollapsedCrates((prev) => ({ ...prev, [crateId]: !prev[crateId] }))
+          }
+          onDrillDownCrate={handleDrillDownCrate}
+          onSelectNode={(id) => {
+            setSelectedNodeId(id);
+            setActiveDiagId(null);
+          }}
+          onZoomChange={(delta) =>
+            setTransform((p) => ({
+              ...p,
+              scale: Math.min(1.6, Math.max(0.4, Number((p.scale + delta).toFixed(2)))),
+            }))
+          }
+          onFitView={() => fitViewportToCrates(crates)}
+        />
 
-          {/* Large-graph warning banner (>300 visible nodes) */}
-          {nodes.length > 300 && !focusSet && (
-            <div
-              data-interactive="true"
-              className="absolute top-3 right-4 z-30 px-3 py-1.5 rounded-lg bg-amber-950/90 border border-amber-500/50 text-xs text-amber-200"
-            >
-              当前展开 {nodes.length} 个符号，建议点击节点开启焦点模式或折叠部分 Crate。
-            </div>
-          )}
-
-          {/* Transformable Viewport */}
-          <div
-            style={{
-              transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`,
-              transformOrigin: '0 0',
-            }}
-            className="absolute inset-0 pointer-events-none"
-          >
-            {/* 1) Crate Containers */}
-            {crates.map((crate) => {
-              const isCollapsed = !!collapsedCrates[crate.id];
-              const crateNodeCount = nodes.filter((n) => n.crateId === crate.id).length;
-              return (
-                <div
-                  key={crate.id}
-                  data-interactive="true"
-                  style={{
-                    left: crate.x,
-                    top: crate.y,
-                    width: crate.width,
-                    height: isCollapsed ? 48 : crate.height,
-                  }}
-                  className={`absolute pointer-events-auto rounded-xl border transition-all duration-300 ${
-                    isCollapsed
-                      ? 'bg-slate-900/95 border-slate-700 shadow-lg'
-                      : 'bg-slate-900/45 border-slate-800/90 backdrop-blur-sm'
-                  }`}
-                >
-                  <div
-                    onMouseDown={(e) => handleCrateDragStart(e, crate)}
-                    className="h-11 px-3 flex items-center justify-between border-b border-slate-800/70 cursor-move"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Box className="w-4 h-4 text-orange-400 shrink-0" />
-                      <span className="font-mono text-xs font-semibold text-slate-100 truncate">
-                        {crate.label}
-                      </span>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-400 shrink-0">
-                        {crate.layer}
-                      </span>
-                    </div>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setCollapsedCrates((prev) => ({ ...prev, [crate.id]: !prev[crate.id] }));
-                      }}
-                      title={isCollapsed ? '展开 Crate 内部符号' : '折叠为模块节点'}
-                      className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors shrink-0"
-                    >
-                      {isCollapsed ? (
-                        <>
-                          <ChevronRight className="w-3 h-3" /> 展开 ({crateNodeCount})
-                        </>
-                      ) : (
-                        <>
-                          <ChevronDown className="w-3 h-3" /> 折叠
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-
-            {/* 2) SVG Dependency Edge Layer */}
-            <svg className="absolute inset-0 overflow-visible w-[2400px] h-[1800px] pointer-events-none">
-              <defs>
-                <marker
-                  id="arrow-normal"
-                  viewBox="0 0 10 10"
-                  refX="9"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
-                </marker>
-                <marker
-                  id="arrow-trait"
-                  viewBox="0 0 10 10"
-                  refX="9"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa" />
-                </marker>
-                <marker
-                  id="arrow-ai"
-                  viewBox="0 0 10 10"
-                  refX="9"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
-                </marker>
-                <marker
-                  id="arrow-violation"
-                  viewBox="0 0 10 10"
-                  refX="9"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#f43f5e" />
-                </marker>
-              </defs>
-
-              {edges.map((edge) => {
-                const srcNode = nodes.find((n) => n.id === edge.source);
-                const tgtNode = nodes.find((n) => n.id === edge.target);
-                if (!srcNode || !tgtNode) return null;
-
-                if (srcNode.crateId === tgtNode.crateId && collapsedCrates[srcNode.crateId]) {
-                  return null;
-                }
-
-                const p1 = getAnchorPoint(edge.source);
-                const p2 = getAnchorPoint(edge.target);
-                const { d: pathD, labelX: mx, labelY: my } = computeEdgePath(
-                  p1,
-                  p2,
-                  edgeStyle,
-                  reverseEdgeIds.has(edge.id)
-                );
-
-                const isViolation = Boolean(edge.violation) && showViolations;
-                const isAi = Boolean(edge.isAiAdded) && showAiDiff;
-                const isTrait = edge.kind === 'Implements' || edge.kind === 'SuperTrait';
-
-                let stroke = '#475569';
-                let marker = 'url(#arrow-normal)';
-                let strokeWidth = 1.5;
-                let className = 'transition-opacity duration-300';
-
-                if (isViolation) {
-                  stroke = '#f43f5e';
-                  marker = 'url(#arrow-violation)';
-                  strokeWidth = 2.4;
-                  className += ' animate-violation-pulse';
-                } else if (isAi) {
-                  stroke = '#34d399';
-                  marker = 'url(#arrow-ai)';
-                  strokeWidth = 2.2;
-                  className += ' animate-dash-flow';
-                } else if (isTrait) {
-                  stroke = '#a78bfa';
-                  marker = 'url(#arrow-trait)';
-                  strokeWidth = 1.8;
-                }
-
-                const isDimmed = Boolean(focusSet && !focusSet.edges.has(edge.id));
-                const showLabel =
-                  (focusSet && focusSet.edges.has(edge.id)) ||
-                  (!focusSet && (edges.length <= 28 || isViolation || isTrait));
-
-                return (
-                  <g
-                    key={edge.id}
-                    style={{ opacity: isDimmed ? 0.1 : 1 }}
-                    className="transition-opacity duration-300"
-                  >
-                    <path
-                      d={pathD}
-                      fill="none"
-                      stroke={stroke}
-                      strokeWidth={strokeWidth}
-                      strokeDasharray={isTrait && !isViolation && !isAi ? '5 4' : undefined}
-                      markerEnd={marker}
-                      className={className}
-                    />
-                    {showLabel && (
-                      <g transform={`translate(${mx}, ${my})`}>
-                        <rect
-                          x="-28"
-                          y="-9"
-                          width="56"
-                          height="16"
-                          rx="4"
-                          fill="#020617"
-                          stroke={isViolation ? '#f43f5e' : isAi ? '#10b981' : '#1e293b'}
-                          strokeWidth="1"
-                        />
-                        <text
-                          textAnchor="middle"
-                          y="3"
-                          className="font-mono text-[9px]"
-                          fill={
-                            isViolation
-                              ? '#fda4af'
-                              : isAi
-                              ? '#6ee7b7'
-                              : isTrait
-                              ? '#c4b5fd'
-                              : '#94a3b8'
-                          }
-                        >
-                          {edge.kind}
-                        </text>
-                      </g>
-                    )}
-                  </g>
-                );
-              })}
-            </svg>
-
-            {/* 3) Rust Symbol Node Cards */}
-            {nodes.map((node) => {
-              if (collapsedCrates[node.crateId]) return null;
-              const crate = crates.find((c) => c.id === node.crateId);
-              if (!crate) return null;
-
-              const style = KIND_STYLES[node.kind];
-              const isSelected = selectedNodeId === node.id;
-              const isDimmed = Boolean(focusSet && !focusSet.nodes.has(node.id));
-              const hasWarning = node.mutexCount >= 3 || node.unsafeCount > 0;
-              const heatStyle = getHeatmapStyle(node);
-
-              return (
-                <div
-                  key={node.id}
-                  data-interactive="true"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedNodeId(node.id);
-                    setActiveDiagId(null);
-                  }}
-                  style={{
-                    left: crate.x + node.rx,
-                    top: crate.y + node.ry,
-                    width: NODE_WIDTH,
-                    height: NODE_HEIGHT,
-                    opacity: isDimmed ? 0.14 : 1,
-                  }}
-                  className={`absolute pointer-events-auto rounded-lg border px-2.5 py-2 cursor-pointer transition-all duration-200 flex flex-col justify-between ${
-                    heatStyle || 'bg-slate-900/95 border-slate-700/80'
-                  } ${
-                    isSelected
-                      ? 'ring-2 ring-indigo-500 border-indigo-400 shadow-lg shadow-indigo-500/20 scale-[1.03] z-20'
-                      : 'hover:border-slate-500 z-10'
-                  } ${
-                    node.isAiAdded && showAiDiff
-                      ? 'border-emerald-500/80 shadow-[0_0_16px_rgba(16,185,129,0.22)]'
-                      : ''
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={`w-4 h-4 rounded text-[10px] font-mono font-bold flex items-center justify-center shrink-0 border ${style.bg} ${style.text} ${style.border}`}
-                      >
-                        {style.badge}
-                      </span>
-                      <span className="font-mono text-xs font-semibold text-slate-100 truncate">
-                        {node.label}
-                      </span>
-                    </div>
-                    {hasWarning && (
-                      <span title="存在并发锁或 unsafe 告警" className="shrink-0">
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                    <span className="text-slate-500">{node.visibility}</span>
-                    <div className="flex items-center gap-1.5">
-                      <span>{node.loc}L</span>
-                      {node.mutexCount > 0 && (
-                        <span
-                          className="flex items-center gap-0.5 text-amber-400/90"
-                          title="Arc<Mutex/RwLock> 数量"
-                        >
-                          <Lock className="w-2.5 h-2.5" />
-                          {node.mutexCount}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Bottom-left Zoom Controls & Mini Legend */}
-          <div
-            data-interactive="true"
-            className="absolute bottom-4 left-4 z-30 flex items-end gap-3"
-          >
-            <div className="flex items-center gap-1 bg-zinc-950/90 border border-slate-800 rounded-lg p-1 shadow-xl">
-              <button
-                onClick={() =>
-                  setTransform((p) => ({ ...p, scale: Math.max(0.4, p.scale - 0.12) }))
-                }
-                className="p-1.5 rounded hover:bg-slate-800 text-slate-300"
-                title="缩小"
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-              <span className="text-[11px] font-mono text-slate-400 w-10 text-center">
-                {Math.round(transform.scale * 100)}%
-              </span>
-              <button
-                onClick={() =>
-                  setTransform((p) => ({ ...p, scale: Math.min(1.6, p.scale + 0.12) }))
-                }
-                className="p-1.5 rounded hover:bg-slate-800 text-slate-300"
-                title="放大"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-              <div className="w-px h-4 bg-slate-800 mx-0.5" />
-              <button
-                onClick={() => setTransform({ x: 20, y: 10, scale: 0.9 })}
-                className="p-1.5 rounded hover:bg-slate-800 text-slate-300"
-                title="适应画布"
-              >
-                <Maximize2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="hidden sm:flex items-center gap-3 bg-zinc-950/90 border border-slate-800 rounded-lg px-3 py-1.5 text-[11px] text-slate-400 shadow-xl">
-              <span className="flex items-center gap-1.5">
-                <span className="w-3 h-0.5 bg-violet-400 inline-block" /> Trait 实现
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-3 h-0.5 bg-emerald-400 inline-block" /> AI / Git 变更
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-3 h-0.5 bg-rose-500 inline-block" /> 违规 / 环
-              </span>
-            </div>
-          </div>
-        </main>
-
-        {/* Right Inspector Panel */}
         {selectedNode && (
           <InspectorPanel
             node={selectedNode}
@@ -976,8 +640,9 @@ export default function App() {
       <ExportModal
         open={exportModalOpen}
         isLiveBackend={wsStatus === 'connected'}
+        viewLevel={viewLevel}
         crates={crates}
-        nodes={nodes}
+        nodes={sidebarNodes}
         edges={edges}
         copiedKey={copiedKey}
         onClose={() => setExportModalOpen(false)}

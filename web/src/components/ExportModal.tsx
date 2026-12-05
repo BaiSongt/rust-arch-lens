@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Code2, Copy, Download, X } from 'lucide-react';
-import type { CrateView, EdgeView, NodeView } from '../types';
+import type { CrateView, EdgeView, NodeView, ViewLevel } from '../types';
 
 interface ExportModalProps {
   open: boolean;
   isLiveBackend: boolean;
+  viewLevel: ViewLevel;
   crates: CrateView[];
   nodes: NodeView[];
   edges: EdgeView[];
@@ -16,6 +17,7 @@ interface ExportModalProps {
 export const ExportModal: React.FC<ExportModalProps> = ({
   open,
   isLiveBackend,
+  viewLevel,
   crates,
   nodes,
   edges,
@@ -26,13 +28,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [format, setFormat] = useState<'mermaid' | 'd2' | 'dot'>('mermaid');
   const [liveExport, setLiveExport] = useState<string | null>(null);
 
+  const exportDepth = viewLevel === 'overview' ? 1 : viewLevel === 'modules' ? 2 : 3;
+
   useEffect(() => {
     if (!open || !isLiveBackend) {
       setLiveExport(null);
       return;
     }
     let cancelled = false;
-    fetch(`/api/export/${format}?depth=3`)
+    fetch(`/api/export/${format}?depth=${exportDepth}`)
       .then((res) => (res.ok ? res.text() : null))
       .then((txt) => {
         if (!cancelled && txt) setLiveExport(txt);
@@ -41,7 +45,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, isLiveBackend, format]);
+  }, [open, isLiveBackend, format, exportDepth]);
 
   const localExported = useMemo(() => {
     if (format === 'mermaid') {

@@ -1,5 +1,13 @@
 export type NodeKindName = 'Struct' | 'Trait' | 'Enum' | 'Module';
 export type EdgeStyle = 'polyline' | 'curve' | 'bezier';
+export type ViewLevel = 'overview' | 'modules' | 'types';
+
+export interface EdgeKindFilter {
+  Implements: boolean;
+  SuperTrait: boolean;
+  Composes: boolean;
+  Imports: boolean;
+}
 
 export interface CrateView {
   id: string;
@@ -10,6 +18,12 @@ export interface CrateView {
   y: number;
   width: number;
   height: number;
+  moduleCount: number;
+  symbolCount: number;
+  totalLoc: number;
+  errorCount: number;
+  warnCount: number;
+  isScopedNeighbor?: boolean;
 }
 
 export interface NodeView {
@@ -36,6 +50,7 @@ export interface EdgeView {
   source: string;
   target: string;
   kind: string;
+  weight?: number;
   isAiAdded?: boolean;
   violation?: string;
 }
