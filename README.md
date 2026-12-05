@@ -1,5 +1,7 @@
 # rust-arch-lens
 
+English | [简体中文](README.zh-CN.md)
+
 Real-time code graph engine, interactive architecture dashboard, and AI coding drift guardrails for Rust workspaces.
 
 ## Features
